@@ -1,0 +1,134 @@
+name: filex-catalog-check
+# Checks the filex catalog entry of the filex-catalog branch: Node and JVM tests, an x86_64
+# Android 14 emulator (install from the catalog, WebDAV, share links, restarts) and the aarch64
+# branch of the install script in Alpine on an arm64 runner. No secrets are used. The first-run
+# password and session tokens are masked in the log and replaced in the uploaded files.
+on:
+  push:
+    branches: [filex-check]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: branch with the catalog entry
+        default: filex-catalog
+      release:
+        description: Homedroid release whose x86_64 APK gives the native libraries
+        default: v0.9.8.1-beta
+      reboot:
+        description: also reboot the emulator (1/0)
+        default: "1"
+env:
+  HD_REF: ${{ inputs.ref || 'filex-catalog' }}
+  HD_RELEASE: ${{ inputs.release || 'v0.9.8.1-beta' }}
+  HD_REBOOT: ${{ inputs.reboot || '1' }}
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.HD_REF }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Node tests
+        run: |
+          mkdir -p out
+          git log -1 --format='branch head %H %s' | tee out/head.txt
+          set -o pipefail
+          node --test tests/*.test.cjs 2>&1 | tee out/node-tests.txt
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unit tests and lint
+        run: |
+          set -o pipefail
+          ./gradlew testDebugUnitTest lintDebug 2>&1 | tee out/gradle-tests.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tests
+          retention-days: 1
+          path: |
+            out/
+            app/build/reports/
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.HD_REF }}
+          path: hd
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Pillow and socat
+        run: |
+          python3 -c 'import PIL' 2>/dev/null || python3 -m pip install -q --break-system-packages pillow
+          command -v socat >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq socat; }
+      - name: Native libraries from the matching Homedroid release
+        run: bash ./hd-natives.sh
+      - name: Debug APK of the branch
+        working-directory: hd
+        run: ./gradlew assembleDebug
+      - name: Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          ram-size: 4096M
+          disk-size: 6G
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash ./hd-catalog.sh
+      - name: Replace secrets in the files to upload
+        if: always()
+        run: |
+          mkdir -p out dl
+          python3 redact.py out dl/secrets.txt
+          rm -f dl/secrets.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator
+          retention-days: 1
+          path: out/
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.HD_REF }}
+          path: hd
+      - name: Install and run the aarch64 branch in Alpine
+        run: bash ./arm64-alpine.sh
+      - name: Replace secrets in the files to upload
+        if: always()
+        run: |
+          mkdir -p out dl
+          python3 redact.py out dl/secrets.txt
+          rm -f dl/secrets.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64
+          retention-days: 1
+          path: out/
