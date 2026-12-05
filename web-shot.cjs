@@ -30,14 +30,22 @@ const text = async (page, sel) => page.$eval(sel, el => el.innerText.replace(/\s
   await pass.press('Enter');
   await sleep(8000);
   console.log('after sign-in: ' + page.url());
+  const skip = await page.evaluateHandle(() => [...document.querySelectorAll('button')].find(b => b.innerText.trim() === 'Skip tour') || null);
+  if (skip && (await skip.evaluate(el => !!el))) {
+    await skip.click();
+    await sleep(1500);
+    console.log('closed the first-run tour');
+  }
   await page.screenshot({path: out + '/21-filex-home.png'});
   await page.goto(base + '/admin/explore', {waitUntil: 'networkidle2', timeout: 60000}).catch(() => {});
   await sleep(4000);
   console.log('explorer: ' + page.url());
   await page.screenshot({path: out + '/22-filex-explorer.png'});
 
-  await page.goto(base + '/admin/settings#public-address', {waitUntil: 'networkidle2', timeout: 60000}).catch(() => {});
+  await page.goto(base + '/admin/settings', {waitUntil: 'networkidle2', timeout: 60000}).catch(() => {});
   await sleep(4000);
+  console.log('top of the settings page: ' + (await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').trim().slice(0, 400))));
+  await page.screenshot({path: out + '/23-filex-settings-top.png'});
   const card = await page.$('[data-testid=public-address]');
   if (!card) {
     console.log('public address card not found at ' + page.url());
